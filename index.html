@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>⚽ Serie A Predictor</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            background: #0a0e27;
+            color: white;
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 10px;
+        }
+        .container {
+            width: 100%;
+            max-width: 450px;
+            height: 90vh;
+            max-height: 850px;
+            display: flex;
+            flex-direction: column;
+            background: #0a0e27;
+            border-radius: 20px;
+            overflow: hidden;
+        }
+        .header {
+            background: #1a1f3a;
+            padding: 15px;
+            border-radius: 10px;
+            margin: 10px;
+        }
+        .content {
+            flex: 1;
+            overflow-y: auto;
+            padding: 10px;
+        }
+        .card {
+            background: #1a1f3a;
+            padding: 15px;
+            border-radius: 10px;
+            margin-bottom: 10px;
+        }
+        input, select, button {
+            width: 100%;
+            padding: 12px;
+            margin: 8px 0;
+            border: 2px solid #00d4ff;
+            border-radius: 10px;
+            background: #1a1f3a;
+            color: white;
+            font-size: 14px;
+        }
+        button {
+            cursor: pointer;
+            font-weight: bold;
+            transition: all 0.3s;
+        }
+        button:hover { opacity: 0.8; transform: scale(0.98); }
+        .btn-primary { background: #00d4ff; color: black; }
+        .btn-success { background: #10b981; }
+        .btn-danger { background: #ef4444; }
+        .btn-secondary { background: #7c3aed; }
+        .nav {
+            display: flex;
+            background: #1a1f3a;
+            padding: 10px;
+        }
+        .nav-btn {
+            flex: 1;
+            padding: 10px;
+            border: none;
+            background: transparent;
+            color: grey;
+            cursor: pointer;
+        }
+        .nav-btn.active { color: #00d4ff; }
+        .row { display: flex; gap: 10px; align-items: center; }
+        .flex-between { display: flex; justify-content: space-between; align-items: center; }
+        .text-center { text-align: center; }
+        .text-grey { color: grey; font-size: 12px; }
+        .text-primary { color: #00d4ff; }
+        .text-success { color: #10b981; }
+        .icon { font-size: 60px; margin: 20px 0; }
+        .badge {
+            display: inline-block;
+            padding: 5px 10px;
+            border-radius: 5px;
+            font-size: 10px;
+            font-weight: bold;
+        }
+        .badge-pending { background: rgba(245, 158, 11, 0.2); color: #f59e0b; }
+        .badge-success { background: rgba(16, 185, 129, 0.2); color: #10b981; }
+        .snackbar {
+            position: fixed;
+            bottom: 80px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: #10b981;
+            color: white;
+            padding: 15px 30px;
+            border-radius: 10px;
+            font-weight: bold;
+            display: none;
+            z-index: 1000;
+        }
+        .hide { display: none; }
+        hr { border: none; border-top: 1px solid grey; margin: 10px 0; }
+        h1 { font-size: 32px; color: #00d4ff; margin: 10px 0; }
+        h2 { font-size: 20px; margin: 10px 0; }
+        h3 { font-size: 18px; margin: 10px 0; }
+    </style>
+</head>
+<body>
+    <div class="container" id="app"></div>
+    <div class="snackbar" id="snackbar"></div>
+
+    <script>
+        const API_KEY = '4b281685a4934c939b278db91318f62b';
+        const BASE_URL = 'https://api.football-data.org/v4';
+        const MAX_PLAYERS = 12;
+        
+        let users = JSON.parse(localStorage.getItem('users') || '{}');
+        let leagues = JSON.parse(localStorage.getItem('leagues') || '{}');
+        let standings = JSON.parse(localStorage.getItem('standings') || '{}');
+        let bets = JSON.parse(localStorage.getItem('bets') || '[]');
+        let currentUser = localStorage.getItem('currentUser');
+        let currentLeague = localStorage.getItem('currentLeague');
+        let matches = [];
+        let updateInterval;
+
+        function save() {
+            localStorage.setItem('users', JSON.stringify(users));
+            localStorage.setItem('leagues', JSON.stringify(leagues));
+            localStorage.setItem('standings', JSON.stringify(standings));
+            localStorage.setItem('bets', JSON.stringify(bets));
+        }
+
+        async function fetchMatches(status = 'SCHEDULED') {
+            try {
+                const res = await fetch(`${BASE_URL}/competitions/SA/matches?status=${status}`, {
+                    headers: { 'X-Auth-Token': API_KEY }
+                });
+                const data = await res.json();
+                return data.matches || [];
+            } catch (e) {
+                return [];
+            }
+        }
+
+        async function evaluateMatches() {
+            const finished = await fetchMatches('FINISHED');
+            let updated = 0;
+            
+            finished.forEach(m => {
+                const mid = m.id;
+                const h = m.score.fullTime.home;
+                const a = m.score.fullTime.away;
+                const result = h > a ? '1' : a > h ? '2' : 'X';
+                const score = `${h}-${a}`;
+                
+                bets.forEach(bet => {
+                    if (bet.match_id === mid && !bet.evaluated) {
+                        const correct = bet.winner === result;
+                        const exact = bet.result === score;
+                        const gain = correct ? (exact ? bet.amount * 2 : bet.amount) : -bet.amount * 2;
+                        const points = correct ? (exact ? 5 : 3) : 0;
+                        
+                        users[bet.email].credits += gain;
+                        const key = `${bet.email}_${bet.league}`;
+                        standings[key] = (standings[key] || 0) + points;
+                        bet.evaluated = true;
+                        updated++;
+                    }
+                });
+            });
+            
+            if (updated > 0) {
+                save();
+                snack(`✅ ${updated} scommesse valutate!`);
+            }
+        }
+
+        function snack(msg, color = '#10b981') {
+            const sb = document.getElementById('snackbar');
+            sb.textContent = msg;
+            sb.style.background = color;
+            sb.style.display = 'block';
+            setTimeout(() => sb.style.display = 'none', 3000);
+        }
+
+        function render(view) {
+            document.getElementById('app').innerHTML = view;
+        }
+
+        function loginView() {
+            render(`
+                <div class="content text-center">
+                    <div class="icon">⚽</div>
+                    <h1>SERIE A PREDICTOR</h1>
+                    <p class="text-grey">Pronostica, Scommetti, Vinci!</p>
+                    <div class="card">
+                        <input type="email" id="email" placeholder="Email" />
+                        <input type="password" id="pwd" placeholder="Password" />
+                        <input type="text" id="team" placeholder="Nome Squadra (nuovi utenti)" />
+                        <button class="btn-primary" onclick="login()">ENTRA</button>
+                    </div>
+                </div>
+            `);
+        }
+
+        function login() {
+            const email = document.getElementById('email').value;
+            const pwd = document.getElementById('pwd').value;
+            const team = document.getElementById('team').value;
+            
+            if (!email || !pwd) return snack('⚠️ Compila email e password', '#ef4444');
+            
+            if (users[email]) {
+                if (users[email].password !== pwd) return snack('❌ Password errata', '#ef4444');
+                snack('✅ Bentornato!');
+            } else {
+                if (!team) return snack('⚠️ Inserisci nome squadra', '#ef4444');
+                users[email] = { password: pwd, team, credits: 1000 };
+                save();
+                snack('🎉 Benvenuto! 1000 crediti!');
+            }
+            
+            currentUser = email;
+            localStorage.setItem('currentUser', currentUser);
+            leagueView();
+        }
+
+        function leagueView() {
+            render(`
+                <div class="header flex-between">
+                    <h2>Seleziona Lega</h2>
+                    <button class="btn-danger" onclick="logout()" style="width: auto; padding: 10px 20px;">Logout</button>
+                </div>
+                <div class="content">
+                    <div class="card text-center">
+                        <div class="icon">🏆</div>
+                        <h3>Crea o Unisciti a una Lega</h3>
+                        <input type="text" id="lname" placeholder="Nome Lega" />
+                        <input type="password" id="lpwd" placeholder="Password Lega" />
+                        <div class="row">
+                            <button class="btn-success" onclick="createLeague()">➕ CREA</button>
+                            <button class="btn-secondary" onclick="joinLeague()">🔑 UNISCITI</button>
+                        </div>
+                    </div>
+                </div>
+            `);
+        }
+
+        function createLeague() {
+            const name = document.getElementById('lname').value;
+            const pwd = document.getElementById('lpwd').value;
+            
+            if (!name || !pwd) return snack('⚠️ Compila tutti i campi', '#ef4444');
+            if (leagues[name]) return snack('❌ Lega già esistente', '#ef4444');
+            
+            leagues[name] = pwd;
+            standings[`${currentUser}_${name}`] = 0;
+            save();
+            
+            currentLeague = name;
+            localStorage.setItem('currentLeague', currentLeague);
+            snack(`🎉 Lega '${name}' creata!`);
+            startAutoUpdate();
+            gameView();
+        }
+
+        function joinLeague() {
+            const name = document.getElementById('lname').value;
+            const pwd = document.getElementById('lpwd').value;
+            
+            if (!name || !pwd) return snack('⚠️ Compila tutti i campi', '#ef4444');
+            if (!leagues[name] || leagues[name] !== pwd) return snack('❌ Credenziali errate', '#ef4444');
+            
+            const count = Object.keys(standings).filter(k => k.endsWith(`_${name}`)).length;
+            if (count >= MAX_PLAYERS) return snack('❌ Lega piena', '#ef4444');
+            
+            standings[`${currentUser}_${name}`] = standings[`${currentUser}_${name}`] || 0;
+            save();
+            
+            currentLeague = name;
+            localStorage.setItem('currentLeague', currentLeague);
+            snack(`✅ Entrato in '${name}'!`);
+            startAutoUpdate();
+            gameView();
+        }
+
+        function logout() {
+            currentUser = null;
+            currentLeague = null;
+            localStorage.removeItem('currentUser');
+            localStorage.removeItem('currentLeague');
+            stopAutoUpdate();
+            loginView();
+        }
+
+        async function gameView() {
+            const user = users[currentUser];
+            matches = await fetchMatches();
+            
+            let matchesHtml = '';
+            matches.slice(0, 8).forEach(m => {
+                const date = new Date(m.utcDate).toLocaleString('it-IT', { 
+                    day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' 
+                });
+                
+                const existing = bets.find(b => b.email === currentUser && b.match_id === m.id && b.league === currentLeague);
+                
+                if (existing) {
+                    matchesHtml += `
+                        <div class="card" style="border: 2px solid #10b981;">
+                            <div class="flex-between">
+                                <strong>${m.homeTeam.name}</strong>
+                                <span class="text-primary">VS</span>
+                                <strong>${m.awayTeam.name}</strong>
+                            </div>
+                            <p class="text-grey">${date}</p>
+                            <hr>
+                            <div style="background: rgba(16,185,129,0.2); padding: 10px; border-radius: 8px; margin-top: 10px;">
+                                <strong class="text-success">✅ Scommessa piazzata</strong>
+                                <p style="font-size: 12px; margin-top: 5px;">
+                                    ${existing.winner} | ${existing.result} | ${existing.amount} CR
+                                </p>
+                            </div>
+                        </div>
+                    `;
+                } else {
+                    matchesHtml += `
+                        <div class="card">
+                            <div class="flex-between">
+                                <strong>${m.homeTeam.name}</strong>
+                                <span class="text-primary">VS</span>
+                                <strong>${m.awayTeam.name}</strong>
+                            </div>
+                            <p class="text-grey">${date}</p>
+                            <hr>
+                            <select id="w${m.id}">
+                                <option value="">Pronostico</option>
+                                <option value="1">🏠 Casa</option>
+                                <option value="X">🤝 Pareggio</option>
+                                <option value="2">✈️ Trasferta</option>
+                            </select>
+                            <div class="row">
+                                <input type="text" id="r${m.id}" placeholder="Risultato (2-1)" style="flex: 1;" />
+                                <input type="number" id="a${m.id}" value="10" style="width: 100px;" />
+                            </div>
+                            <button class="btn-primary" onclick="placeBet(${m.id})">⚽ PUNTA</button>
+                        </div>
+                    `;
+                }
+            });
+            
+            render(`
+                <div class="header">
+                    <div class="flex-between">
+                        <div>
+                            <p class="text-grey">Squadra</p>
+                            <strong class="text-primary">${user.team}</strong>
+                        </div>
+                        <div style="text-align: right;">
+                            <p class="text-grey">Crediti</p>
+                            <strong class="text-success">💰 ${user.credits}</strong>
+                        </div>
+                    </div>
+                    <div class="flex-between" style="margin-top: 10px;">
+                        <span class="text-grey">Lega: ${currentLeague}</span>
+                        <button onclick="manualUpdate()" style="width: auto; padding: 5px 15px; font-size: 12px;">🔄 Aggiorna</button>
+                    </div>
+                </div>
+                <div class="content">${matchesHtml}</div>
+                <div class="nav">
+                    <button class="nav-btn active" onclick="gameView()">⚽ Partite</button>
+                    <button class="nav-btn" onclick="rankingView()">🏆 Classifica</button>
+                    <button class="nav-btn" onclick="myBetsView()">📋 Mie</button>
+                </div>
+            `);
+        }
+
+        function placeBet(mid) {
+            const winner = document.getElementById(`w${mid}`).value;
+            const result = document.getElementById(`r${mid}`).value;
+            const amount = parseInt(document.getElementById(`a${mid}`).value);
+            
+            if (!winner || !result) return snack('⚠️ Compila tutti i campi', '#ef4444');
+            if (!/^\d+-\d+$/.test(result)) return snack('⚠️ Formato: 2-1', '#ef4444');
+            if (amount <= 0 || amount > users[currentUser].credits) return snack('⚠️ Crediti non validi', '#ef4444');
+            
+            bets.push({
+                email: currentUser,
+                league: currentLeague,
+                match_id: mid,
+                winner,
+                result,
+                amount,
+                evaluated: false
+            });
+            
+            users[currentUser].credits -= amount;
+            save();
+            snack(`✅ ${amount} CR piazzati!`);
+            gameView();
+        }
+
+        function rankingView() {
+            const leagueStandings = Object.entries(standings)
+                .filter(([k]) => k.endsWith(`_${currentLeague}`))
+                .map(([k, pts]) => {
+                    const email = k.split('_')[0];
+                    return { email, team: users[email].team, points: pts, credits: users[email].credits };
+                })
+                .sort((a, b) => b.points - a.points || b.credits - a.credits);
+            
+            let html = '';
+            leagueStandings.forEach((s, i) => {
+                const icons = ['🥇', '🥈', '🥉'];
+                const colors = ['#ffd700', '#c0c0c0', '#cd7f32'];
+                const icon = i < 3 ? icons[i] : i + 1;
+                const border = i < 3 ? `border: 2px solid ${colors[i]};` : '';
+                
+                html += `
+                    <div class="card" style="${border}">
+                        <div class="flex-between">
+                            <div style="font-size: 24px; width: 50px; text-align: center;">${icon}</div>
+                            <div style="flex: 1;">
+                                <strong>${s.team}</strong>
+                                <p class="text-grey">💰 ${s.credits} CR</p>
+                            </div>
+                            <div style="background: rgba(0,212,255,0.2); padding: 10px; border-radius: 8px;">
+                                <strong class="text-primary" style="font-size: 20px;">${s.points}</strong>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            });
+            
+            render(`
+                <div class="header flex-between">
+                    <div class="row">
+                        <span style="font-size: 24px;">🏆</span>
+                        <h2>Classifica - ${currentLeague}</h2>
+                    </div>
+                    <button class="btn-danger" onclick="leagueView()" style="width: auto; padding: 10px;">Cambia</button>
+                </div>
+                <div class="content">${html}</div>
+                <div class="nav">
+                    <button class="nav-btn" onclick="gameView()">⚽ Partite</button>
+                    <button class="nav-btn active" onclick="rankingView()">🏆 Classifica</button>
+                    <button class="nav-btn" onclick="myBetsView()">📋 Mie</button>
+                </div>
+            `);
+        }
+
+        function myBetsView() {
+            const myBets = bets.filter(b => b.email === currentUser && b.league === currentLeague);
+            const pending = myBets.filter(b => !b.evaluated);
+            const evaluated = myBets.filter(b => b.evaluated);
+            
+            let html = '';
+            
+            if (pending.length) {
+                html += '<h3 class="text-primary">⏳ In attesa</h3>';
+                pending.forEach(b => {
+                    html += `
+                        <div class="card" style="border: 1px solid #f59e0b;">
+                            <div class="flex-between">
+                                <span class="text-grey">Match #${b.match_id}</span>
+                                <span class="badge badge-pending">IN ATTESA</span>
+                            </div>
+                            <p style="margin: 5px 0;">${b.winner} | ${b.result}</p>
+                            <strong class="text-primary">${b.amount} CR</strong>
+                        </div>
+                    `;
+                });
+            }
+            
+            if (evaluated.length) {
+                html += '<h3 class="text-success" style="margin-top: 20px;">✅ Valutate</h3>';
+                evaluated.forEach(b => {
+                    html += `
+                        <div class="card">
+                            <div class="flex-between">
+                                <span class="text-grey">Match #${b.match_id}</span>
+                                <span class="badge badge-success">VALUTATA</span>
+                            </div>
+                            <p style="margin: 5px 0;">${b.winner} | ${b.result}</p>
+                            <strong>${b.amount} CR</strong>
+                        </div>
+                    `;
+                });
+            }
+            
+            if (!myBets.length) {
+                html = '<div class="card text-center"><div class="icon">📋</div><p class="text-grey">Nessuna scommessa</p></div>';
+            }
+            
+            render(`
+                <div class="header flex-between">
+                    <div class="row">
+                        <span style="font-size: 24px;">📋</span>
+                        <h2>Le mie scommesse</h2>
+                    </div>
+                    <button class="btn-danger" onclick="leagueView()" style="width: auto; padding: 10px;">Cambia</button>
+                </div>
+                <div class="content">${html}</div>
+                <div class="nav">
+                    <button class="nav-btn" onclick="gameView()">⚽ Partite</button>
+                    <button class="nav-btn" onclick="rankingView()">🏆 Classifica</button>
+                    <button class="nav-btn active" onclick="myBetsView()">📋 Mie</button>
+                </div>
+            `);
+        }
+
+        async function manualUpdate() {
+            await evaluateMatches();
+            gameView();
+        }
+
+        function startAutoUpdate() {
+            stopAutoUpdate();
+            evaluateMatches();
+            updateInterval = setInterval(evaluateMatches, 300000); // 5 min
+        }
+
+        function stopAutoUpdate() {
+            if (updateInterval) clearInterval(updateInterval);
+        }
+
+        // Init
+        if (currentUser && currentLeague) {
+            startAutoUpdate();
+            gameView();
+        } else {
+            loginView();
+        }
+    </script>
+</body>
+</html>
